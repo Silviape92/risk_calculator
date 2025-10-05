@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Post-Transplant Risk Calculator</title>
+
+  <style>
+    /* ===== Mobile-first, bold text, responsive layout ===== */
+    :root{
+      --bg:#ffffff;
+      --fg:#111;
+      --primary:#0a4fd3;
+      --primary-hover:#0841b2;
+      --ok:#0b7d2b;
+      --warn:#b80d0d;
+
+      --fs-base:16px;
+      --fs-label:1rem;
+      --fs-title:1.25rem;
+      --radius:12px;
+      --gap:14px;
+    }
+
+    @media (min-width:480px){
+      :root{ --fs-base:17px; --fs-title:1.35rem; }
+    }
+    @media (min-width:768px){
+      :root{ --fs-base:18px; --fs-title:1.45rem; }
+    }
+
+    html, body{
+      background:var(--bg);
+      color:var(--fg);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+      font-size:var(--fs-base);
+      line-height:1.35;
+      margin:0;
+      padding:env(safe-area-inset);
+      font-weight:700; /* All text bold */
+    }
+
+    .container{
+      width:min(680px, 100%);
+      margin:0 auto;
+      padding:clamp(16px, 4vw, 24px);
+      box-sizing:border-box;
+    }
+
+    h2{
+      margin:0 0 12px;
+      text-align:center;
+      color:var(--primary);
+      font-size:var(--fs-title);
+      text-transform:uppercase;
+      letter-spacing:0.02em;
+      font-weight:900;
+    }
+
+    form{
+      display:flex;
+      flex-direction:column;
+      gap:var(--gap);
+      background:#f8f9fb;
+      padding:clamp(14px, 3.5vw, 20px);
+      border:1px solid #e6e8ec;
+      border-radius:var(--radius);
+      box-shadow:0 1px 6px rgba(0,0,0,.05);
+    }
+
+    label{
+      font-size:var(--fs-label);
+      font-weight:800;
+    }
+
+    input{
+      width:100%;
+      font-size:1rem;
+      padding:14px 12px;
+      border:2px solid #cfd6e4;
+      border-radius:10px;
+      background:#fff;
+      outline:none;
+      transition:border-color .15s ease, box-shadow .15s ease;
+      -webkit-appearance:none;
+      font-weight:700;
+    }
+
+    input:focus{
+      border-color:var(--primary);
+      box-shadow:0 0 0 3px rgba(10,79,211,.15);
+    }
+
+    button{
+      width:100%;
+      padding:14px;
+      font-size:1rem;
+      font-weight:900;
+      background:var(--primary);
+      color:#fff;
+      border:0;
+      border-radius:12px;
+      cursor:pointer;
+      transition:transform .05s ease, background .15s ease;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    button:active{ transform:scale(.99); }
+    button:hover{ background:var(--primary-hover); }
+
+    .result{
+      margin-top:12px;
+      text-align:center;
+      padding:14px;
+      border-radius:12px;
+      font-weight:900;
+      letter-spacing:.2px;
+    }
+
+    .low-risk{
+      color:var(--ok);
+      border:2px solid var(--ok);
+      background:#f1fbf4;
+    }
+
+    .high-risk{
+      color:var(--warn);
+      border:2px solid var(--warn);
+      background:#fff5f5;
+    }
+
+    .error-msg{
+      margin-top:8px;
+      color:var(--warn);
+      font-weight:800;
+      display:none;
+    }
+
+    .invalid{
+      border-color:var(--warn) !important;
+      box-shadow:0 0 0 3px rgba(184,13,13,.15);
+    }
+
+    @media (max-width:360px){
+      :root{ --gap:12px; }
+      input{ padding:12px 10px; }
+      button{ padding:12px; }
+    }
+  </style>
+</head>
+
+<body>
+  <div class="container">
+    <h2>Risk Calculator</h2>
+
+    <form id="riskForm" onsubmit="event.preventDefault(); calculateRisk();">
+      <label for="cylex">ATP (ng/mL):</label>
+      <input
+        type="text"
+        id="cylex"
+        name="cylex"
+        inputmode="decimal"
+        required
+        aria-label="ATP value in ng/mL"
+      />
+
+      <label for="tacrolimus">Tacrolimus (ng/mL):</label>
+      <input
+        type="text"
+        id="tacrolimus"
+        name="tacrolimus"
+        inputmode="decimal"
+        required
+        aria-label="Tacrolimus value in ng/mL"
+      />
+
+      <label for="tempo">Time after transplant (days):</label>
+      <input
+        type="number"
+        id="tempo"
+        name="tempo"
+        required
+        min="14"
+        max="21"
+        value="21"
+        aria-label="Days after transplant"
+      />
+
+      <button type="submit">Calculate Risk</button>
+    </form>
+
+    <div id="error" class="error-msg" role="alert" aria-live="polite"></div>
+    <div id="result" class="result"></div>
+  </div>
+
+  <script>
+    // ===== Configurable limits =====
+    const LIMITS = {
+      ATP_MIN: 0,
+      ATP_MAX: 1500,
+      TAC_MIN: 1,
+      TAC_MAX: 20,
+      TIME_MIN: 14,
+      TIME_MAX: 21
+    };
+
+    // Allow both comma and dot
+    function toNumber(val) {
+      if (typeof val === "string") val = val.replace(",", ".");
+      const n = parseFloat(val);
+      return isNaN(n) ? null : n;
+    }
+
+    function setInvalid(el, isInvalid) {
+      if (!el) return;
+      if (isInvalid) el.classList.add("invalid");
+      else el.classList.remove("invalid");
+    }
+
+    function showError(msg) {
+      const err = document.getElementById("error");
+      err.textContent = msg;
+      err.style.display = msg ? "block" : "none";
+    }
+
+    function calculateRisk() {
+      // Model coefficients (logistic regression)
+      const beta0 = 9.145;      // intercept
+      const beta1 = -0.003062;  // ATP × Tacrolimus interaction
+      const beta2 = -0.3535;    // time (days)
+
+      // Read inputs
+      const cylexEl = document.getElementById("cylex");
+      const tacEl   = document.getElementById("tacrolimus");
+      const timeEl  = document.getElementById("tempo");
+      const resultDiv = document.getElementById("result");
+
+      let cylex = toNumber(cylexEl.value);
+      let tac   = toNumber(tacEl.value);
+      let time  = toNumber(timeEl.value);
+
+      // Reset states
+      showError("");
+      setInvalid(cylexEl, false);
+      setInvalid(tacEl, false);
+      setInvalid(timeEl, false);
+      resultDiv.className = "result";
+      resultDiv.textContent = "";
+
+      // Check presence
+      let hasError = false;
+      if (cylex === null) { setInvalid(cylexEl, true); hasError = true; }
+      if (tac === null)   { setInvalid(tacEl, true);   hasError = true; }
+      if (time === null)  { setInvalid(timeEl, true);  hasError = true; }
+      if (hasError) {
+        showError("Please enter valid numeric values.");
+        return;
+      }
+
+      // Range checks
+      const atpInvalid  = cylex < LIMITS.ATP_MIN || cylex > LIMITS.ATP_MAX;
+      const tacInvalid  = tac   < LIMITS.TAC_MIN || tac   > LIMITS.TAC_MAX;
+      const timeInvalid = time  < LIMITS.TIME_MIN || time > LIMITS.TIME_MAX;
+
+      if (atpInvalid || tacInvalid || timeInvalid) {
+        let msg = [];
+        if (atpInvalid)  msg.push(`ATP must be between ${LIMITS.ATP_MIN} and ${LIMITS.ATP_MAX} ng/mL.`);
+        if (tacInvalid)  msg.push(`Tacrolimus must be between ${LIMITS.TAC_MIN} and ${LIMITS.TAC_MAX} ng/mL.`);
+        if (timeInvalid) msg.push(`Time must be between ${LIMITS.TIME_MIN} and ${LIMITS.TIME_MAX} days.`);
+        setInvalid(cylexEl, atpInvalid);
+        setInvalid(tacEl, tacInvalid);
+        setInvalid(timeEl, timeInvalid);
+        showError(msg.join(" "));
+        return;
+      }
+
+      // Compute probability
+      const interaction = cylex * tac;
+      const logit = beta0 + beta1 * interaction + beta2 * time;
+      const prob = 1 / (1 + Math.exp(-logit));
+
+      // Classify with fixed cut-off
+      const cutoff = 0.2781;
+      const high = prob >= cutoff;
+      const cls = high ? "High Risk" : "Low Risk";
+
+      // Display only classification
+      resultDiv.className = "result " + (high ? "high-risk" : "low-risk");
+      resultDiv.innerHTML = `<strong>${cls}</strong>`;
+    }
+  </script>
+</body>
+</html>
